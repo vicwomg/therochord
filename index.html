@@ -2,21 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no"
+    />
     <title>therochord</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <meta name="theme-color" content="#121212" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="apple-mobile-web-app-title" content="therochord" />
+    <link rel="apple-touch-icon" href="images/icon-192.png" />
     <link rel="stylesheet" href="style.css" />
     <link rel="icon" type="image/png" href="images/favicon.png" />
-    <!-- Using esm.sh for module loading -->
-    <script type="importmap">
-      {
-        "imports": {
-          "bg-tone": "https://esm.sh/tone@14.7.77",
-          "bg-tonal": "https://esm.sh/@tonaljs/tonal@4.10.0",
-          "bg-voice-leading": "https://esm.sh/@tonaljs/voice-leading@4.10.0",
-          "bg-voicing": "https://esm.sh/@tonaljs/voicing@4.10.0"
-        }
-      }
-    </script>
   </head>
   <body>
     <div id="chord-tint"></div>
@@ -25,34 +26,63 @@
       <header>
         <div class="title-row">
           <h1>therochord</h1>
-          <button id="help-btn" aria-label="Help">?</button>
         </div>
         <p></p>
       </header>
 
       <div class="controls">
-        <div class="key-selector">
-          <select id="root-note">
-            <option value="C">C</option>
-            <option value="Db">D♭</option>
-            <option value="D">D</option>
-            <option value="Eb">E♭</option>
-            <option value="E">E</option>
-            <option value="F">F</option>
-            <option value="Gb">G♭</option>
-            <option value="G">G</option>
-            <option value="Ab">A♭</option>
-            <option value="A">A</option>
-            <option value="Bb">B♭</option>
-            <option value="B">B</option>
-          </select>
+        <div class="controls-row">
+          <button class="control-btn" id="key-btn" aria-label="Select musical key">
+            <svg class="control-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 18V5l12-2v13"></path>
+              <circle cx="6" cy="18" r="3"></circle>
+              <circle cx="18" cy="16" r="3"></circle>
+            </svg>
+            <span class="control-label">Key</span>
+            <span class="control-value" id="key-value">C</span>
+          </button>
+
+          <button class="control-btn" id="scale-btn" aria-label="Select scale or mode">
+            <svg class="control-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="18" x2="20" y2="18"></line>
+              <line x1="4" y1="14" x2="20" y2="14"></line>
+              <line x1="4" y1="10" x2="20" y2="10"></line>
+              <line x1="4" y1="6" x2="20" y2="6"></line>
+            </svg>
+            <span class="control-label">Scale</span>
+            <span class="control-value" id="scale-value">Major</span>
+          </button>
         </div>
-        <button class="control-btn active" id="voice-leading-btn">
-          Voice Leading: ON
-        </button>
-        <button class="control-btn" id="layout-toggle-btn">
-          Layout: QWERTY
-        </button>
+
+        <div class="controls-row">
+          <button class="control-btn" id="chord-mode-btn" aria-label="Chord play mode">
+            <svg class="control-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="5 3 19 12 5 21 5 3"></polygon>
+            </svg>
+            <span class="control-label">Mode</span>
+            <span class="control-value" id="chord-mode-value">Hold</span>
+          </button>
+
+          <button class="control-btn" id="voice-btn" aria-label="Select chord synth voice">
+            <svg class="control-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12h2l3-7 4 14 3-9 2 4h6"></path>
+            </svg>
+            <span class="control-label">Voice</span>
+            <span class="control-value" id="voice-value">Triangle</span>
+          </button>
+        </div>
+
+        <div class="controls-row">
+          <button class="control-btn active" id="voice-leading-btn">
+            <svg class="control-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12c2-3 4-3 6 0s4 3 6 0 4-3 6 0"></path>
+              <path d="M2 6c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path>
+              <path d="M2 18c2-2 4-2 6 0s4 2 6 0 4-2 6 0"></path>
+            </svg>
+            <span class="control-label">Voice Lead</span>
+            <span class="control-value" id="voice-leading-value">ON</span>
+          </button>
+        </div>
       </div>
 
       <div class="display">
@@ -341,65 +371,232 @@
       </div>
     </div>
 
+    <!-- Key Selection Modal -->
+    <div id="key-modal" class="modal-overlay" style="display: none">
+      <div class="modal-content picker-modal-content">
+        <button id="close-key-modal" class="modal-close-btn" aria-label="Close">
+          &times;
+        </button>
+        <h2>Select Key</h2>
+        <div class="key-grid">
+          <button type="button" class="control-btn picker-btn key-option-btn active" data-key="C">C</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="Db">D♭</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="D">D</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="Eb">E♭</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="E">E</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="F">F</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="Gb">G♭</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="G">G</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="Ab">A♭</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="A">A</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="Bb">B♭</button>
+          <button type="button" class="control-btn picker-btn key-option-btn" data-key="B">B</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Scale Selection Modal -->
+    <div id="scale-modal" class="modal-overlay" style="display: none">
+      <div class="modal-content picker-modal-content">
+        <button id="close-scale-modal" class="modal-close-btn" aria-label="Close">
+          &times;
+        </button>
+        <h2>Select Scale</h2>
+        <div class="picker-section-label">Scales</div>
+        <div class="scale-grid">
+          <button type="button" class="control-btn picker-btn scale-option-btn active" data-scale="major">Major</button>
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="minor">Minor</button>
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="harmonic minor">Harmonic Minor</button>
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="melodic minor">Melodic Minor</button>
+        </div>
+        <div class="picker-section-label">Modes</div>
+        <div class="scale-grid modes-grid">
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="ionian">Ionian</button>
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="dorian">Dorian</button>
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="phrygian">Phrygian</button>
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="lydian">Lydian</button>
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="mixolydian">Mixolydian</button>
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="aeolian">Aeolian</button>
+          <button type="button" class="control-btn picker-btn scale-option-btn" data-scale="locrian">Locrian</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Chord Voice Selection Modal -->
+    <div id="voice-modal" class="modal-overlay" style="display: none">
+      <div class="modal-content picker-modal-content">
+        <button id="close-voice-modal" class="modal-close-btn" aria-label="Close">
+          &times;
+        </button>
+        <h2>Select Voice</h2>
+        <div class="scale-grid voice-grid">
+          <button type="button" class="control-btn picker-btn voice-option-btn active" data-voice="triangle">Triangle</button>
+          <button type="button" class="control-btn picker-btn voice-option-btn" data-voice="pad">Warm Pad</button>
+          <button type="button" class="control-btn picker-btn voice-option-btn" data-voice="epiano">E-Piano</button>
+          <button type="button" class="control-btn picker-btn voice-option-btn" data-voice="organ">Organ</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Button (Upper Right) -->
+    <button id="settings-btn" aria-label="Settings" title="Settings">
+      <svg
+        width="20"
+        height="20"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="3"></circle>
+        <path
+          d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+        ></path>
+      </svg>
+    </button>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="modal-overlay" style="display: none">
+      <div class="modal-content settings-modal-content">
+        <button id="close-settings-modal" class="modal-close-btn" aria-label="Close">
+          &times;
+        </button>
+        <h2>Settings</h2>
+        <div class="settings-list">
+          <div class="setting-row">
+            <span class="setting-label">Keyboard Layout</span>
+            <button class="control-btn" id="layout-toggle-btn">
+              QWERTY
+            </button>
+          </div>
+          <div class="setting-row">
+            <span class="setting-label">Theremin Handedness</span>
+            <button class="control-btn" id="handedness-toggle-btn">
+              Left-Handed
+            </button>
+          </div>
+          <div class="setting-row">
+            <span class="setting-label">Info/Help</span>
+            <button id="help-btn" aria-label="Info and Help">?</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Play Mode & Tempo Modal -->
+    <div id="mode-modal" class="modal-overlay" style="display: none">
+      <div class="modal-content mode-modal-content">
+        <button id="close-mode-modal" class="modal-close-btn" aria-label="Close">
+          &times;
+        </button>
+        <h2>Play Mode</h2>
+        <div class="mode-options">
+          <button type="button" class="control-btn mode-option-btn active" data-mode="hold">
+            Hold
+          </button>
+          <button type="button" class="control-btn mode-option-btn" data-mode="arpeggiate">
+            Arpeggio
+          </button>
+          <button type="button" class="control-btn mode-option-btn" data-mode="strum">
+            Strum
+          </button>
+        </div>
+
+        <div class="mode-bpm-section disabled" id="mode-bpm-section">
+          <div class="mode-bpm-label">Tempo (BPM)</div>
+          <div class="bpm-modal-editor">
+            <div class="bpm-step-buttons">
+              <button type="button" class="control-btn bpm-step-btn" data-delta="-1">-1</button>
+              <button type="button" class="control-btn bpm-step-btn" data-delta="-10">-10</button>
+            </div>
+            <input
+              id="bpm-input"
+              type="number"
+              min="40"
+              max="240"
+              step="1"
+              value="120"
+              inputmode="numeric"
+              aria-label="Tempo in BPM"
+            />
+            <div class="bpm-step-buttons">
+              <button type="button" class="control-btn bpm-step-btn" data-delta="1">+1</button>
+              <button type="button" class="control-btn bpm-step-btn" data-delta="10">+10</button>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="control-btn active bpm-done-btn" id="mode-done-btn">
+          Done
+        </button>
+      </div>
+    </div>
+
     <!-- Help Modal -->
     <div id="help-modal" class="modal-overlay" style="display: none">
       <div class="modal-content">
         <button id="close-modal" aria-label="Close">&times;</button>
         <h2>How to play therochord</h2>
         <p>
-          <strong>therochord</strong> turns your number keys and mouse into a
-          unique chordal accompaniment / theremin-style lead instrument. By Vic
-          Wong, February 2026. The code is here:
-          <a
-            href="https://github.com/vicwomg/therochord"
-            style="color: var(--accent)"
-            >github</a
-          >
+          <strong>therochord</strong> is a chordal accompaniment and
+          theremin-style lead instrument powered by diatonic scale degrees and
+          tilt control.
         </p>
         <ul>
           <li>
-            <strong>Mouse theremin:</strong> Click anywhere on the screen to
-            activate the theremin. Drag up and down to change pitch. If you are
-            on a mobile device, you can press and hold the yellow button and
-            move your phone up and down for the same effect. The root (green)
-            and diatonic (white) notes are highlighted on the right vertical
-            bar.
+            <strong>Theremin Lead:</strong> Press and hold the round amber
+            antenna button and tilt your phone up and down to change pitch. The
+            vertical scale bar fades in while active, highlighting the root
+            (green) and scale notes (white).
           </li>
           <li>
-            <strong>Play Chords:</strong> Press <code>1-7</code> to play
-            diatonic triad chords in the selected key. Hold to sustain the
-            chord.
+            <strong>Play Chords:</strong> Tap and hold <code>1–7</code> to play
+            diatonic chords in the selected key and scale.
           </li>
           <li>
-            <strong>Modify:</strong> Hold a modifier key (like
-            <code>e</code> for Dominant 7th) while playing to change the chord
-            quality.
+            <strong>Key &amp; Scale:</strong> Choose any root key and switch
+            between <strong>Major</strong>, <strong>Minor</strong>,
+            <strong>Harmonic Minor</strong>, <strong>Melodic Minor</strong>,
+            and all 7 modes (<strong>Ionian</strong> through
+            <strong>Locrian</strong>). Keypad Roman numerals update
+            automatically.
           </li>
           <li>
-            <strong>Transpose:</strong> Use the root ♯ and ♭ buttons to
-            transpose the current chord.
+            <strong>Play Mode &amp; Tempo:</strong> Open <strong>Mode</strong>
+            to switch between <strong>Hold</strong> (sustain),
+            <strong>Arpeggio</strong> (8th notes up and down), and
+            <strong>Strum</strong> (quarter notes), and set the
+            <strong>BPM</strong> (40–240) with <code>±1</code>/<code>±10</code>
+            or manual entry. Rapid chord changes within 1 second automatically
+            quantize to the beat.
           </li>
           <li>
-            <strong>Voice Leading:</strong> Tries to move notes as little as
-            possible between chords for a smooth sound. This can be toggled on
-            and off.
+            <strong>Modify &amp; Transpose:</strong> Hold a modifier key (like
+            <code>7</code> or <code>Minor</code>) to change chord quality, or
+            use <code>♯</code> / <code>♭</code> to shift the root up or down a
+            semitone.
           </li>
           <li>
-            <strong>Change key:</strong> Use the dropdown to change key
-            signatures, or hold <code>Enter</code> and press <code>+</code> or
-            <code>-</code>
-            to shift the key up or down a semitone.
+            <strong>Voice Lead:</strong> Minimizes note movement between
+            chords for smoother transitions. Toggle it on or off anytime.
+          </li>
+          <li>
+            <strong>Settings:</strong> Tap the gear icon in the upper right to
+            switch between <strong>QWERTY</strong> and <strong>NUMPAD</strong>
+            layouts, swap <strong>Left-Handed</strong> /
+            <strong>Right-Handed</strong> theremin placement, or open this
+            help guide.
           </li>
         </ul>
 
         <div class="modal-footer">
           <p>
-            Note: the numerical keypad doesn't have minor 6 and minor 7 chord
-            modifier buttons. You can alternatively access these chords by
-            holding the
-            <code>-</code> key along with the <code>/</code> key (minor 7) or
-            <code>8</code> key (minor 6). If your numerical keypad has a
-            delete/backspace key, this can also be used as a minor 7.
+            Note: the numpad layout doesn't have dedicated minor 6 and minor 7
+            buttons. Hold <code>-</code> together with <code>/</code> (minor 7)
+            or <code>8</code> (minor 6).
           </p>
         </div>
       </div>

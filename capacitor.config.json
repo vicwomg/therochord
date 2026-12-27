@@ -1,0 +1,13 @@
+{
+  "appId": "com.vicwomg.therochord",
+  "appName": "therochord",
+  "webDir": "dist",
+  "backgroundColor": "#121212",
+  "ios": {
+    "backgroundColor": "#121212",
+    "contentInset": "never"
+  },
+  "android": {
+    "backgroundColor": "#121212"
+  }
+}

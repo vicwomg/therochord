@@ -1,11 +1,20 @@
-import { Chord, Note, Scale, note, transpose } from "bg-tonal";
-import * as Tone from "bg-tone";
+import { Chord, Note, Scale, note, transpose } from "@tonaljs/tonal";
+import * as Tone from "tone";
+import {
+  isNativePlatform,
+  onAppResume,
+  platform,
+  startNativeTilt,
+  stopNativeTilt
+} from "./native-bridge.js";
 
 const appState = {
   isAudioStarted: false,
   root: "C",
   scaleType: "major",
   synth: null,
+  reverb: null,
+  chordVoice: "triangle", // "triangle" | "pad" | "epiano" | "organ"
   modifiers: {
     dominant: false,   // 'd' key
     minor: false,      // '-' key
@@ -25,7 +34,14 @@ const appState = {
   modReleaseTimeout: null,
   pendingChordStarts: {},
   voiceLeadingEnabled: true,
-  mobileThereminEnabled: false
+  chordMode: "hold", // "hold" | "arpeggiate" | "strum"
+  bpm: 120,
+  activePatterns: {}, // degreeIndex -> { notes, timerId, step, direction, nextTime }
+  lastGridAnchorTime: null, // AudioContext time of last pattern beat origin
+  lastChordEventTime: null, // AudioContext time of last chord trigger/release
+  leftHanded: false,
+  mobileThereminEnabled: false,
+  midiEnabled: false
 };
 
 // modifier keys
@@ -96,37 +112,126 @@ function toggleBgEffect(isActive) {
   }
 }
 
+const VOICE_LABELS = {
+  triangle: "Triangle",
+  pad: "Warm Pad",
+  epiano: "E-Piano",
+  organ: "Organ"
+};
+
+function createChordSynth(voiceId, destination) {
+  switch (voiceId) {
+    case "pad":
+      return new Tone.PolySynth(Tone.Synth, {
+        maxPolyphony: 32,
+        oscillator: { type: "sine" },
+        volume: -12,
+        envelope: {
+          attack: 0.25,
+          decay: 0.3,
+          sustain: 0.7,
+          release: 1.4
+        }
+      }).connect(destination);
+
+    case "epiano":
+      return new Tone.PolySynth(Tone.FMSynth, {
+        maxPolyphony: 24,
+        harmonicity: 2,
+        modulationIndex: 1.2,
+        oscillator: { type: "sine" },
+        modulation: { type: "triangle" },
+        volume: -12,
+        envelope: {
+          attack: 0.01,
+          decay: 0.6,
+          sustain: 0.25,
+          release: 0.9
+        },
+        modulationEnvelope: {
+          attack: 0.01,
+          decay: 0.25,
+          sustain: 0.1,
+          release: 0.4
+        }
+      }).connect(destination);
+
+    case "organ":
+      return new Tone.PolySynth(Tone.Synth, {
+        maxPolyphony: 32,
+        oscillator: {
+          type: "custom",
+          partials: [1, 0.55, 0.35, 0.18, 0.08]
+        },
+        volume: -16,
+        envelope: {
+          attack: 0.01,
+          decay: 0.05,
+          sustain: 0.85,
+          release: 0.15
+        }
+      }).connect(destination);
+
+    case "triangle":
+    default:
+      return new Tone.PolySynth(Tone.Synth, {
+        maxPolyphony: 32,
+        oscillator: { type: "triangle" },
+        volume: -14,
+        envelope: {
+          attack: 0.02,
+          decay: 0.1,
+          sustain: 0.3,
+          release: 0.8
+        }
+      }).connect(destination);
+  }
+}
+
 // Initialize Synth
 function initAudio() {
   if (appState.isAudioStarted) return;
 
-  appState.synth = new Tone.PolySynth(Tone.Synth, {
-    oscillator: { type: "triangle" },
-    volume: -10,
-    envelope: {
-      attack: 0.02,
-      decay: 0.1,
-      sustain: 0.3,
-      release: 1
-    }
-  }).toDestination();
+  // Pixel 6a / WebView 159 opens a 2ms AAudio LL MMAP burst with "interactive"/"balanced";
+  // request an explicit 40ms buffer on Android to prevent buffer underrun crackle.
+  if (platform === "android") {
+    Tone.setContext(new Tone.Context({ latencyHint: 0.04, lookAhead: 0.05 }));
+  }
 
-  // Add some reverb for nicer sound
-  const reverb = new Tone.Reverb(1.5).toDestination();
-  appState.synth.connect(reverb);
+  // Gentle compressor + headroom instead of brick-wall Limiter (1ms/10ms Limiter distorts chord attacks)
+  const masterGain = new Tone.Gain(0.8).toDestination();
+  const compressor = new Tone.Compressor({
+    threshold: -12,
+    ratio: 3,
+    attack: 0.01,
+    release: 0.15,
+    knee: 12
+  }).connect(masterGain);
+
+  // Original convolution reverb with balanced wet/dry mix (single path, no double-sum clipping)
+  appState.reverb = new Tone.Reverb({
+    decay: 1.5,
+    wet: 0.45
+  }).connect(compressor);
+
+  appState.synth = createChordSynth(appState.chordVoice, appState.reverb);
 
   // Initialize Theremin Synth (MonoSynth with visual portamento)
   appState.thereminSynth = new Tone.MonoSynth({
-    volume: 1,
+    volume: -4,
     oscillator: { type: "sine" },
-    envelope: { attack: 0.1, max: 0.5 },
+    envelope: { attack: 0.05, release: 0.15 },
     portamento: 0.05 // Glide amount
-  }).connect(reverb);
+  }).connect(appState.reverb);
 
   console.log("Audio Initialized");
 
-  // Handle Motion Permission for iOS 13+
-  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+  // Handle Motion Permission for iOS 13+ (web/Safari only; native uses CoreMotion)
+  if (
+    !isNativePlatform &&
+    typeof DeviceOrientationEvent !== 'undefined' &&
+    typeof DeviceOrientationEvent.requestPermission === 'function'
+  ) {
     DeviceOrientationEvent.requestPermission()
       .then(permission => {
         if (permission === 'granted') {
@@ -144,7 +249,11 @@ function initAudio() {
   updateInteractionState();
   document.getElementById("start-audio").style.display = 'none';
   document.getElementById("chord-info-container").style.display = 'block';
-  Tone.start();
+  Tone.start().catch(err => {
+    console.warn("Tone.start deferred until user gesture:", err);
+  });
+
+  initMIDI();
 }
 
 // Helper to map quality to display string
@@ -202,7 +311,8 @@ function getScaleChords(root, scaleType) {
 
     if (thirdInt === "3M" && fifthInt === "5P") displayName = "Major Triad";
     else if (thirdInt === "3m" && fifthInt === "5P") displayName = "Minor Triad";
-    else if (thirdInt === "3m" && fifthInt === "5d") displayName = "Diminished Triad"; // Instruction for 'vii' (7) key usually implies Dim.
+    else if (thirdInt === "3m" && fifthInt === "5d") displayName = "Diminished Triad";
+    else if (thirdInt === "3M" && fifthInt === "5A") displayName = "Augmented Triad";
 
     // Construct full display name e.g. "C Major Triad"
     displayName = `${rootNote} ${displayName}`;
@@ -211,6 +321,8 @@ function getScaleChords(root, scaleType) {
       degree: index + 1,
       root: rootNote,
       notes: chordNotes,
+      thirdInt,
+      fifthInt,
       // playNotes will be calculated dynamically for voice leading
       name: name,
       displayName: displayName,
@@ -324,6 +436,157 @@ function updateTint(degreeIndex) {
   }
 }
 
+// Sort voicing ascending by MIDI pitch for arpeggiate / strum
+function sortVoicingByPitch(voicing) {
+  return [...voicing].sort((a, b) => note(a).midi - note(b).midi);
+}
+
+function getBeatSeconds() {
+  const bpm = Math.max(40, Math.min(240, appState.bpm || 120));
+  return 60 / bpm;
+}
+
+const SCHEDULER_INTERVAL_MS = 25;
+const SCHEDULE_AHEAD_SECONDS = 0.1;
+const QUANTIZE_WINDOW_SECONDS = 1.0;
+
+// Quantize start time to the next grid boundary if another chord occurred within 1s
+function getQuantizedStartTime(stepSeconds) {
+  const now = Tone.now();
+  const hasRecentChord =
+    appState.lastChordEventTime !== null &&
+    now - appState.lastChordEventTime <= QUANTIZE_WINDOW_SECONDS;
+
+  if (hasRecentChord && appState.lastGridAnchorTime !== null && stepSeconds > 0) {
+    const elapsed = Math.max(0, now - appState.lastGridAnchorTime);
+    const stepsPassed = Math.ceil(elapsed / stepSeconds);
+    const nextBeat = appState.lastGridAnchorTime + stepsPassed * stepSeconds;
+    // Avoid double-scheduling right on top of the current instant
+    return nextBeat < now + 0.005 ? nextBeat + stepSeconds : nextBeat;
+  }
+
+  // Fresh start (no chord within the last 1s): anchor the beat grid to now
+  appState.lastGridAnchorTime = now + 0.01;
+  return appState.lastGridAnchorTime;
+}
+
+function stopChordPattern(degreeIndex) {
+  const pattern = appState.activePatterns[degreeIndex];
+  if (!pattern) return;
+  if (pattern.timerId) {
+    clearInterval(pattern.timerId);
+  }
+  delete appState.activePatterns[degreeIndex];
+}
+
+function startArpeggiatePattern(degreeIndex, sortedNotes) {
+  const existing = appState.activePatterns[degreeIndex];
+  if (existing) {
+    // Hot-swap notes in place without resetting rhythm
+    existing.notes = sortedNotes;
+    if (existing.step >= sortedNotes.length) {
+      existing.step = Math.max(0, sortedNotes.length - 1);
+    }
+    return;
+  }
+
+  const eighthSeconds = getBeatSeconds() / 2;
+  const startTime = getQuantizedStartTime(eighthSeconds);
+  const pattern = {
+    notes: sortedNotes,
+    timerId: null,
+    step: 0,
+    direction: 1,
+    nextTime: startTime
+  };
+  appState.activePatterns[degreeIndex] = pattern;
+
+  // Drift-free Web Audio lookahead scheduler (immune to JS setTimeout jitter)
+  const schedule = () => {
+    if (appState.activePatterns[degreeIndex] !== pattern || !appState.synth) return;
+    const notes = pattern.notes;
+    if (!notes || notes.length === 0) return;
+
+    const now = Tone.now();
+    // If main thread stalled badly, resync instead of firing a burst of late notes
+    if (pattern.nextTime < now - 0.15) {
+      pattern.nextTime = now + 0.01;
+    }
+
+    while (pattern.nextTime < now + SCHEDULE_AHEAD_SECONDS) {
+      const eighthSeconds = getBeatSeconds() / 2;
+      const gateSeconds = eighthSeconds * 0.85;
+      const noteToPlay = notes[pattern.step] || notes[0];
+
+      appState.synth.triggerAttackRelease(noteToPlay, gateSeconds, pattern.nextTime);
+
+      if (notes.length > 1) {
+        pattern.step += pattern.direction;
+        if (pattern.step >= notes.length - 1) {
+          pattern.step = notes.length - 1;
+          pattern.direction = -1;
+        } else if (pattern.step <= 0) {
+          pattern.step = 0;
+          pattern.direction = 1;
+        }
+      } else {
+        pattern.step = 0;
+      }
+
+      pattern.nextTime += eighthSeconds;
+    }
+  };
+
+  schedule();
+  pattern.timerId = setInterval(schedule, SCHEDULER_INTERVAL_MS);
+}
+
+function startStrumPattern(degreeIndex, sortedNotes) {
+  const existing = appState.activePatterns[degreeIndex];
+  if (existing) {
+    // Hot-swap notes in place for the next quarter-note strum
+    existing.notes = sortedNotes;
+    return;
+  }
+
+  const beatSeconds = getBeatSeconds();
+  const startTime = getQuantizedStartTime(beatSeconds);
+  const pattern = {
+    notes: sortedNotes,
+    timerId: null,
+    step: 0,
+    direction: 1,
+    nextTime: startTime
+  };
+  appState.activePatterns[degreeIndex] = pattern;
+
+  // Drift-free Web Audio lookahead scheduler (immune to JS setTimeout jitter)
+  const schedule = () => {
+    if (appState.activePatterns[degreeIndex] !== pattern || !appState.synth) return;
+    const notes = pattern.notes;
+    if (!notes || notes.length === 0) return;
+
+    const now = Tone.now();
+    if (pattern.nextTime < now - 0.15) {
+      pattern.nextTime = now + 0.01;
+    }
+
+    while (pattern.nextTime < now + SCHEDULE_AHEAD_SECONDS) {
+      const beatSeconds = getBeatSeconds();
+      const maxStagger = notes.length > 1 ? Math.min(0.025, (beatSeconds * 0.4) / (notes.length - 1)) : 0;
+
+      notes.forEach((n, idx) => {
+        appState.synth.triggerAttackRelease(n, beatSeconds * 0.9, pattern.nextTime + idx * maxStagger);
+      });
+
+      pattern.nextTime += beatSeconds;
+    }
+  };
+
+  schedule();
+  pattern.timerId = setInterval(schedule, SCHEDULER_INTERVAL_MS);
+}
+
 // Start Chord (Attack)
 function startChord(degreeIndex) {
   if (!appState.isAudioStarted) return;
@@ -377,24 +640,35 @@ function startChord(degreeIndex) {
   const bassNote = chord.root + (lowestOctave - 1);
   const fullVoicing = [...nextVoicingNotes, bassNote];
   const simpleVoicing = fullVoicing.map(n => Note.simplify(n));
+  const sortedVoicing = sortVoicingByPitch(simpleVoicing);
 
-  // NOTE DIFFING: Only change what's necessary
-  const currentVoicing = appState.activeVoicings[degreeIndex] || [];
+  if (appState.chordMode === "hold") {
+    stopChordPattern(degreeIndex);
+    // NOTE DIFFING: Only change what's necessary
+    const currentVoicing = appState.activeVoicings[degreeIndex] || [];
 
-  // Find notes to release (in current but not in new)
-  const toRelease = currentVoicing.filter(n => !simpleVoicing.includes(n));
-  // Find notes to attack (in new but not in current)
-  const toAttack = simpleVoicing.filter(n => !currentVoicing.includes(n));
+    // Find notes to release (in current but not in new)
+    const toRelease = currentVoicing.filter(n => !simpleVoicing.includes(n));
+    // Find notes to attack (in new but not in current)
+    const toAttack = simpleVoicing.filter(n => !currentVoicing.includes(n));
 
-  if (toRelease.length > 0) {
-    appState.synth.triggerRelease(toRelease);
+    if (toRelease.length > 0) {
+      appState.synth.triggerRelease(toRelease);
+    }
+    if (toAttack.length > 0) {
+      appState.synth.triggerAttack(toAttack);
+    }
+  } else if (appState.chordMode === "arpeggiate") {
+    startArpeggiatePattern(degreeIndex, sortedVoicing);
+  } else if (appState.chordMode === "strum") {
+    startStrumPattern(degreeIndex, sortedVoicing);
   }
-  if (toAttack.length > 0) {
-    appState.synth.triggerAttack(toAttack);
-  }
 
-  // Store acting voicing
+  // Store active voicing and mark chord event time for 1s beat quantization
   appState.activeVoicings[degreeIndex] = simpleVoicing;
+  if (Tone.now) {
+    appState.lastChordEventTime = Tone.now();
+  }
 
   // UI Update
   updateDisplay(chord, simpleVoicing);
@@ -408,10 +682,18 @@ function startChord(degreeIndex) {
 function stopChord(degreeIndex) {
   if (!appState.isAudioStarted) return;
 
+  const hadPattern = Boolean(appState.activePatterns[degreeIndex]);
+  stopChordPattern(degreeIndex);
+
   const notes = appState.activeVoicings[degreeIndex];
   if (notes) {
-    appState.synth.triggerRelease(notes);
+    if (!hadPattern && appState.synth) {
+      appState.synth.triggerRelease(notes);
+    }
     delete appState.activeVoicings[degreeIndex];
+    if (Tone.now) {
+      appState.lastChordEventTime = Tone.now();
+    }
 
     // Check if any chords left active
     if (Object.keys(appState.activeVoicings).length === 0) {
@@ -551,10 +833,11 @@ function changeGlobalKey(direction) {
   appState.root = newKey;
 
   // Update UI
-  document.getElementById("root-note").value = newKey;
+  updateKeyUI();
 
   // Update any active chords to new key
   updateActiveChords();
+  updateScaleDegreeLabels();
   initThereminScale(); // Update Theremin grid on hotkey change
 }
 
@@ -640,6 +923,7 @@ const helpBtn = document.getElementById("help-btn");
 const closeModalBtn = document.getElementById("close-modal");
 
 helpBtn.addEventListener("click", () => {
+  if (settingsModal) settingsModal.style.display = "none";
   helpModal.style.display = "flex";
   helpBtn.blur();
 });
@@ -655,18 +939,222 @@ helpModal.addEventListener("click", (e) => {
   }
 });
 
+// Settings Modal Logic
+const settingsModal = document.getElementById("settings-modal");
+const settingsBtn = document.getElementById("settings-btn");
+const closeSettingsModalBtn = document.getElementById("close-settings-modal");
+const handednessToggleBtn = document.getElementById("handedness-toggle-btn");
 
-document.getElementById("root-note").addEventListener("change", (e) => {
-  appState.root = e.target.value;
-  initThereminScale(); // Update Theremin grid to new key
-  e.target.blur(); // Remove focus to prevent keyboard capturing
+function applyHandedness(isLeftHanded) {
+  appState.leftHanded = isLeftHanded;
+  document.body.classList.toggle("left-handed", isLeftHanded);
+  if (handednessToggleBtn) {
+    handednessToggleBtn.innerText = isLeftHanded ? "Right-Handed" : "Left-Handed";
+    handednessToggleBtn.classList.toggle("active", isLeftHanded);
+  }
+  try {
+    localStorage.setItem("therochord_left_handed", isLeftHanded ? "1" : "0");
+  } catch {}
+}
+
+if (settingsBtn && settingsModal) {
+  settingsBtn.addEventListener("click", () => {
+    settingsModal.style.display = "flex";
+    settingsBtn.blur();
+  });
+}
+
+if (closeSettingsModalBtn && settingsModal) {
+  closeSettingsModalBtn.addEventListener("click", () => {
+    settingsModal.style.display = "none";
+  });
+}
+
+if (settingsModal) {
+  settingsModal.addEventListener("click", (e) => {
+    if (e.target === settingsModal) {
+      settingsModal.style.display = "none";
+    }
+  });
+}
+
+if (handednessToggleBtn) {
+  handednessToggleBtn.addEventListener("click", (e) => {
+    applyHandedness(!appState.leftHanded);
+    e.target.blur();
+  });
+}
+
+// Make each entire settings row clickable/tappable
+document.querySelectorAll(".setting-row").forEach(row => {
+  row.addEventListener("click", (e) => {
+    if (e.target.closest("button")) return; // Avoid double-triggering
+    const btn = row.querySelector("button");
+    if (btn) btn.click();
+  });
 });
+
+
+const ROMAN_NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII"];
+
+function updateScaleDegreeLabels() {
+  const chords = getScaleChords(appState.root, appState.scaleType);
+  chords.forEach((chord, idx) => {
+    const base = ROMAN_NUMERALS[idx] || String(idx + 1);
+    let label = base;
+    if (chord.thirdInt === "3m" && chord.fifthInt === "5P") {
+      label = base.toLowerCase();
+    } else if (chord.thirdInt === "3m" && chord.fifthInt === "5d") {
+      label = `${base.toLowerCase()}°`;
+    } else if (chord.thirdInt === "3M" && chord.fifthInt === "5A") {
+      label = `${base}+`;
+    }
+
+    const qwertyLabel = document.querySelector(`.key[data-note="${idx + 1}"] .mod-name`);
+    if (qwertyLabel) qwertyLabel.textContent = label;
+
+    const npBtn = document.querySelector(`.np-btn[data-note="${idx + 1}"]`);
+    if (npBtn) {
+      const shortcut = npBtn.querySelector(".np-shortcut");
+      npBtn.textContent = "";
+      if (shortcut) npBtn.appendChild(shortcut);
+      npBtn.appendChild(document.createTextNode(label));
+    }
+  });
+}
+
+const KEY_LABELS = {
+  C: "C", Db: "D♭", D: "D", Eb: "E♭", E: "E", F: "F",
+  Gb: "G♭", G: "G", Ab: "A♭", A: "A", Bb: "B♭", B: "B"
+};
+
+const SCALE_LABELS = {
+  "major": "Major",
+  "minor": "Minor",
+  "harmonic minor": "Harmonic Minor",
+  "melodic minor": "Melodic Minor",
+  "ionian": "Ionian",
+  "dorian": "Dorian",
+  "phrygian": "Phrygian",
+  "lydian": "Lydian",
+  "mixolydian": "Mixolydian",
+  "aeolian": "Aeolian",
+  "locrian": "Locrian"
+};
+
+const keyBtn = document.getElementById("key-btn");
+const keyValueEl = document.getElementById("key-value");
+const keyModal = document.getElementById("key-modal");
+const closeKeyModalBtn = document.getElementById("close-key-modal");
+const keyOptionBtns = document.querySelectorAll(".key-option-btn");
+
+const scaleBtn = document.getElementById("scale-btn");
+const scaleValueEl = document.getElementById("scale-value");
+const scaleModal = document.getElementById("scale-modal");
+const closeScaleModalBtn = document.getElementById("close-scale-modal");
+const scaleOptionBtns = document.querySelectorAll(".scale-option-btn");
+
+function updateKeyUI() {
+  if (keyValueEl) {
+    keyValueEl.innerText = KEY_LABELS[appState.root] || appState.root;
+  }
+  keyOptionBtns.forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-key") === appState.root);
+  });
+}
+
+function updateScaleUI() {
+  if (scaleValueEl) {
+    scaleValueEl.innerText = SCALE_LABELS[appState.scaleType] || appState.scaleType;
+  }
+  scaleOptionBtns.forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-scale") === appState.scaleType);
+  });
+}
+
+if (keyBtn && keyModal) {
+  keyBtn.addEventListener("click", () => {
+    updateKeyUI();
+    keyModal.style.display = "flex";
+    keyBtn.blur();
+  });
+}
+
+if (closeKeyModalBtn && keyModal) {
+  closeKeyModalBtn.addEventListener("click", () => {
+    keyModal.style.display = "none";
+  });
+}
+
+if (keyModal) {
+  keyModal.addEventListener("click", (e) => {
+    if (e.target === keyModal) keyModal.style.display = "none";
+  });
+}
+
+keyOptionBtns.forEach(btn => {
+  btn.addEventListener("click", () => {
+    const newKey = btn.getAttribute("data-key");
+    if (newKey) {
+      appState.root = newKey;
+      updateKeyUI();
+      updateActiveChords();
+      updateScaleDegreeLabels();
+      initThereminScale();
+    }
+    if (keyModal) keyModal.style.display = "none";
+    btn.blur();
+  });
+});
+
+if (scaleBtn && scaleModal) {
+  scaleBtn.addEventListener("click", () => {
+    updateScaleUI();
+    scaleModal.style.display = "flex";
+    scaleBtn.blur();
+  });
+}
+
+if (closeScaleModalBtn && scaleModal) {
+  closeScaleModalBtn.addEventListener("click", () => {
+    scaleModal.style.display = "none";
+  });
+}
+
+if (scaleModal) {
+  scaleModal.addEventListener("click", (e) => {
+    if (e.target === scaleModal) scaleModal.style.display = "none";
+  });
+}
+
+scaleOptionBtns.forEach(btn => {
+  btn.addEventListener("click", () => {
+    const newScale = btn.getAttribute("data-scale");
+    if (newScale) {
+      appState.scaleType = newScale;
+      updateScaleUI();
+      updateActiveChords();
+      updateScaleDegreeLabels();
+      initThereminScale();
+    }
+    if (scaleModal) scaleModal.style.display = "none";
+    btn.blur();
+  });
+});
+
+updateKeyUI();
+updateScaleUI();
+updateScaleDegreeLabels();
 
 document.getElementById("voice-leading-btn").addEventListener("click", (e) => {
   appState.voiceLeadingEnabled = !appState.voiceLeadingEnabled;
-  e.target.classList.toggle("active", appState.voiceLeadingEnabled);
-  e.target.innerText = `Voice Leading: ${appState.voiceLeadingEnabled ? "ON" : "OFF"}`;
-  e.target.blur();
+  const btn = e.currentTarget;
+  btn.classList.toggle("active", appState.voiceLeadingEnabled);
+  const valEl = document.getElementById("voice-leading-value");
+  if (valEl) {
+    valEl.innerText = appState.voiceLeadingEnabled ? "ON" : "OFF";
+  }
+  btn.blur();
 });
 
 function updateLayoutUI(isNumpad) {
@@ -678,18 +1166,206 @@ function updateLayoutUI(isNumpad) {
     defaultInterface.style.display = "none";
     numpadInterface.style.display = "block";
     if (toggleBtn) {
-      toggleBtn.innerText = "Layout: NUMPAD";
+      toggleBtn.innerText = "NUMPAD";
       toggleBtn.classList.add("active");
     }
   } else {
     defaultInterface.style.display = "block";
     numpadInterface.style.display = "none";
     if (toggleBtn) {
-      toggleBtn.innerText = "Layout: QWERTY";
+      toggleBtn.innerText = "QWERTY";
       toggleBtn.classList.remove("active");
     }
   }
 }
+
+const chordModeBtn = document.getElementById("chord-mode-btn");
+const chordModeValueEl = document.getElementById("chord-mode-value");
+const modeModal = document.getElementById("mode-modal");
+const closeModeModalBtn = document.getElementById("close-mode-modal");
+const modeDoneBtn = document.getElementById("mode-done-btn");
+const modeOptionBtns = document.querySelectorAll(".mode-option-btn");
+const modeBpmSection = document.getElementById("mode-bpm-section");
+const bpmInput = document.getElementById("bpm-input");
+
+const MODE_LABELS = {
+  hold: "Hold",
+  arpeggiate: "Arpeggio",
+  strum: "Strum"
+};
+
+function updateModeUI() {
+  if (chordModeValueEl) {
+    chordModeValueEl.innerText = MODE_LABELS[appState.chordMode] || "Hold";
+  }
+  modeOptionBtns.forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-mode") === appState.chordMode);
+  });
+  const bpmDisabled = appState.chordMode === "hold";
+  if (modeBpmSection) {
+    modeBpmSection.classList.toggle("disabled", bpmDisabled);
+  }
+  if (bpmInput) {
+    bpmInput.disabled = bpmDisabled;
+  }
+  document.querySelectorAll(".bpm-step-btn").forEach(btn => {
+    btn.disabled = bpmDisabled;
+  });
+}
+
+function setChordMode(newMode) {
+  if (newMode === appState.chordMode) return;
+
+  const heldDegrees = Object.keys(appState.activeVoicings).map(k => parseInt(k));
+  // Cleanly stop any running patterns/sustained notes before switching modes
+  heldDegrees.forEach(degree => stopChord(degree));
+
+  appState.chordMode = newMode;
+  updateModeUI();
+
+  // Restart currently held chords in the new mode
+  heldDegrees.forEach(degree => startChord(degree));
+}
+
+function setBpm(nextBpm, syncInput = true) {
+  const clamped = Math.max(40, Math.min(240, Math.round(nextBpm)));
+  appState.bpm = clamped;
+  if (syncInput && bpmInput) bpmInput.value = clamped;
+}
+
+if (chordModeBtn && modeModal) {
+  chordModeBtn.addEventListener("click", () => {
+    if (bpmInput) bpmInput.value = appState.bpm;
+    updateModeUI();
+    modeModal.style.display = "flex";
+    chordModeBtn.blur();
+  });
+}
+
+const closeModeModal = () => {
+  if (bpmInput) {
+    const parsed = parseInt(bpmInput.value, 10);
+    setBpm(isNaN(parsed) ? appState.bpm : parsed, true);
+  }
+  if (modeModal) modeModal.style.display = "none";
+};
+
+if (closeModeModalBtn) {
+  closeModeModalBtn.addEventListener("click", closeModeModal);
+}
+
+if (modeDoneBtn) {
+  modeDoneBtn.addEventListener("click", closeModeModal);
+}
+
+if (modeModal) {
+  modeModal.addEventListener("click", (e) => {
+    if (e.target === modeModal) closeModeModal();
+  });
+}
+
+modeOptionBtns.forEach(btn => {
+  btn.addEventListener("click", () => {
+    const mode = btn.getAttribute("data-mode");
+    if (mode) setChordMode(mode);
+    btn.blur();
+  });
+});
+
+document.querySelectorAll(".bpm-step-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const delta = parseInt(btn.getAttribute("data-delta"), 10) || 0;
+    setBpm(appState.bpm + delta, true);
+    btn.blur();
+  });
+});
+
+if (bpmInput) {
+  bpmInput.addEventListener("input", () => {
+    const parsed = parseInt(bpmInput.value, 10);
+    if (!isNaN(parsed)) {
+      setBpm(parsed, false);
+    }
+  });
+  bpmInput.addEventListener("change", () => {
+    const parsed = parseInt(bpmInput.value, 10);
+    setBpm(isNaN(parsed) ? appState.bpm : parsed, true);
+  });
+  bpmInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === "Escape") {
+      closeModeModal();
+    }
+  });
+}
+
+updateModeUI();
+
+const voiceBtn = document.getElementById("voice-btn");
+const voiceValueEl = document.getElementById("voice-value");
+const voiceModal = document.getElementById("voice-modal");
+const closeVoiceModalBtn = document.getElementById("close-voice-modal");
+const voiceOptionBtns = document.querySelectorAll(".voice-option-btn");
+
+function updateVoiceUI() {
+  if (voiceValueEl) {
+    voiceValueEl.innerText = VOICE_LABELS[appState.chordVoice] || "Triangle";
+  }
+  voiceOptionBtns.forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-voice") === appState.chordVoice);
+  });
+}
+
+function setChordVoice(newVoice) {
+  if (!VOICE_LABELS[newVoice] || newVoice === appState.chordVoice) return;
+
+  const heldDegrees = Object.keys(appState.activeVoicings).map(k => parseInt(k));
+  heldDegrees.forEach(degree => stopChord(degree));
+
+  appState.chordVoice = newVoice;
+  updateVoiceUI();
+
+  if (appState.isAudioStarted && appState.reverb) {
+    if (appState.synth) {
+      try {
+        appState.synth.releaseAll();
+        appState.synth.dispose();
+      } catch {}
+    }
+    appState.synth = createChordSynth(newVoice, appState.reverb);
+    heldDegrees.forEach(degree => startChord(degree));
+  }
+}
+
+if (voiceBtn && voiceModal) {
+  voiceBtn.addEventListener("click", () => {
+    updateVoiceUI();
+    voiceModal.style.display = "flex";
+    voiceBtn.blur();
+  });
+}
+
+if (closeVoiceModalBtn && voiceModal) {
+  closeVoiceModalBtn.addEventListener("click", () => {
+    voiceModal.style.display = "none";
+  });
+}
+
+if (voiceModal) {
+  voiceModal.addEventListener("click", (e) => {
+    if (e.target === voiceModal) voiceModal.style.display = "none";
+  });
+}
+
+voiceOptionBtns.forEach(btn => {
+  btn.addEventListener("click", () => {
+    const voiceId = btn.getAttribute("data-voice");
+    if (voiceId) setChordVoice(voiceId);
+    if (voiceModal) voiceModal.style.display = "none";
+    btn.blur();
+  });
+});
+
+updateVoiceUI();
 
 function updateInteractionState() {
   const isStarted = appState.isAudioStarted;
@@ -700,7 +1376,10 @@ function updateInteractionState() {
     "#mobile-theremin-btn",
     "#layout-toggle-btn",
     "#voice-leading-btn",
-    "#root-note"
+    "#key-btn",
+    "#scale-btn",
+    "#chord-mode-btn",
+    "#voice-btn"
   ];
 
   selectors.forEach(selector => {
@@ -725,6 +1404,7 @@ document.getElementById("layout-toggle-btn").addEventListener("click", (e) => {
 
 // Keyboard Input
 window.addEventListener("keydown", (e) => {
+  if (e.target === bpmInput) return; // Don't trigger chords while typing BPM
   if (e.repeat) return; // Prevent auto-repeat re-triggering globally
 
   // Check if key is one of ours
@@ -760,10 +1440,32 @@ window.addEventListener("keydown", (e) => {
     }
   }
 
-  // Escape to close logic
-  if (e.key === "Escape" && helpModal.style.display === "flex") {
-    helpModal.style.display = "none";
-    return;
+  // Escape to close modals
+  if (e.key === "Escape") {
+    if (voiceModal && voiceModal.style.display === "flex") {
+      voiceModal.style.display = "none";
+      return;
+    }
+    if (keyModal && keyModal.style.display === "flex") {
+      keyModal.style.display = "none";
+      return;
+    }
+    if (scaleModal && scaleModal.style.display === "flex") {
+      scaleModal.style.display = "none";
+      return;
+    }
+    if (modeModal && modeModal.style.display === "flex") {
+      closeModeModal();
+      return;
+    }
+    if (settingsModal && settingsModal.style.display === "flex") {
+      settingsModal.style.display = "none";
+      return;
+    }
+    if (helpModal.style.display === "flex") {
+      helpModal.style.display = "none";
+      return;
+    }
   }
 
   if (isModifier || isNoteKey) {
@@ -815,6 +1517,7 @@ window.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("keyup", (e) => {
+  if (e.target === bpmInput) return; // Don't interfere while typing BPM
   let modChanged = false;
   // Modifiers tracking
   if (dominantModifiers.includes(e.key)) { setModifier("dominant", false); }
@@ -843,9 +1546,14 @@ window.addEventListener("keyup", (e) => {
 
 function promptForAudioEngine(onInitiated) {
   if (!appState.isAudioStarted) {
-    alert("Click OK to confirm 'Start audio engine'");
+    if (!isNativePlatform) {
+      alert("Click OK to confirm 'Start audio engine'");
+    }
     initAudio();
-    return;
+    if (!isNativePlatform) return;
+  }
+  if (Tone.context && Tone.context.state !== "running") {
+    Tone.start().catch(() => {});
   }
   if (onInitiated) {
     onInitiated();
@@ -873,6 +1581,7 @@ document.querySelectorAll(".key").forEach(keyEl => {
   keyEl.addEventListener("mouseleave", stop);
   keyEl.addEventListener("touchstart", start);
   keyEl.addEventListener("touchend", stop);
+  keyEl.addEventListener("touchcancel", stop);
 });
 
 // Click/Touch Input for QWERTY Modifier Keys
@@ -893,6 +1602,7 @@ document.querySelectorAll(".mod-key").forEach(modEl => {
   modEl.addEventListener("mouseleave", deactivate);
   modEl.addEventListener("touchstart", activate);
   modEl.addEventListener("touchend", deactivate);
+  modEl.addEventListener("touchcancel", deactivate);
 });
 
 // Numpad Interactions
@@ -919,6 +1629,7 @@ document.querySelectorAll(".np-btn").forEach(btn => {
 
     btn.addEventListener("touchstart", start);
     btn.addEventListener("touchend", stop);
+    btn.addEventListener("touchcancel", stop);
 
   } else {
     // It's a modifier key
@@ -942,6 +1653,7 @@ document.querySelectorAll(".np-btn").forEach(btn => {
 
     btn.addEventListener("touchstart", activate);
     btn.addEventListener("touchend", deactivate);
+    btn.addEventListener("touchcancel", deactivate);
   }
 });
 // -------------------------------------------------------------------
@@ -1022,16 +1734,21 @@ function getPitchFromY(y) {
 }
 
 window.addEventListener("mousedown", (e) => {
+  // Disable click-anywhere mouse theremin in native mobile app (uses antenna button + tilt)
+  if (isNativePlatform) return;
+
   // Left Click only
   if (e.button !== 0) return;
 
   // Only if audio is started
   if (!appState.isAudioStarted) return;
 
-  // Check if clicking interactive elements to avoid conflict? 
-  // The user requested "Pressing the left mouse button turns on playback".
-  // We should probably allow it globally unless clicking a button?
-  if (e.target.tagName === 'BUTTON' || e.target.closest('.key') || e.target.closest('.np-btn') || e.target.closest('.mod-key')) return;
+  // Ignore clicks on buttons, inputs, headers, controls, and modals
+  if (
+    e.target.closest('button, select, input, label, header, .controls, .modal-overlay, .key, .np-btn, .mod-key, #settings-btn, #chord-info-container')
+  ) {
+    return;
+  }
 
   isThereminActive = true;
   const freq = getPitchFromY(e.clientY);
@@ -1042,6 +1759,7 @@ window.addEventListener("mousedown", (e) => {
 
   // Update Visuals
   pitchIndicator.classList.add("active");
+  if (thereminContainer) thereminContainer.classList.add("active");
   toggleBgEffect(true); // Show BG + Flip
   updateThereminVisuals(e.clientY);
 });
@@ -1066,6 +1784,7 @@ window.addEventListener("mouseup", () => {
       appState.thereminSynth.triggerRelease();
     }
     pitchIndicator.classList.remove("active");
+    if (thereminContainer) thereminContainer.classList.remove("active");
     toggleBgEffect(false); // Hide BG
   }
 });
@@ -1105,11 +1824,21 @@ function updateThereminVisuals(y) {
 // -------------------------------------------------------------------
 
 if (mobileThereminBtn) {
-  const activateMobileTheremin = (e) => {
+  let usingNativeTilt = false;
+
+  const activateMobileTheremin = async (e) => {
     e.preventDefault();
     if (!appState.isAudioStarted) {
-      alert("Please press 'Start audio engine' (Enter) before using the Theremin lead.");
-      return;
+      if (isNativePlatform) {
+        initAudio();
+      } else {
+        alert("Please press 'Start audio engine' (Enter) before using the Theremin lead.");
+        return;
+      }
+    }
+
+    if (Tone.context && Tone.context.state !== "running") {
+      Tone.start().catch(() => {});
     }
 
     if (appState.mobileThereminEnabled) return;
@@ -1123,8 +1852,17 @@ if (mobileThereminBtn) {
       appState.thereminSynth.triggerAttack(THEREMIN_MIN_FREQ);
     }
     pitchIndicator.classList.add("active");
+    if (thereminContainer) thereminContainer.classList.add("active");
     toggleBgEffect(true);
-    window.addEventListener("deviceorientation", handleOrientation);
+
+    if (isNativePlatform) {
+      usingNativeTilt = await startNativeTilt(handleOrientation);
+      if (!usingNativeTilt) {
+        window.addEventListener("deviceorientation", handleOrientation);
+      }
+    } else {
+      window.addEventListener("deviceorientation", handleOrientation);
+    }
   };
 
   const deactivateMobileTheremin = (e) => {
@@ -1140,8 +1878,15 @@ if (mobileThereminBtn) {
       appState.thereminSynth.triggerRelease();
     }
     pitchIndicator.classList.remove("active");
+    if (thereminContainer) thereminContainer.classList.remove("active");
     toggleBgEffect(false);
-    window.removeEventListener("deviceorientation", handleOrientation);
+
+    if (usingNativeTilt) {
+      usingNativeTilt = false;
+      stopNativeTilt();
+    } else {
+      window.removeEventListener("deviceorientation", handleOrientation);
+    }
   };
 
   mobileThereminBtn.addEventListener("mousedown", activateMobileTheremin);
@@ -1149,6 +1894,7 @@ if (mobileThereminBtn) {
 
   mobileThereminBtn.addEventListener("mouseup", deactivateMobileTheremin);
   mobileThereminBtn.addEventListener("touchend", deactivateMobileTheremin);
+  mobileThereminBtn.addEventListener("touchcancel", deactivateMobileTheremin);
   mobileThereminBtn.addEventListener("mouseleave", deactivateMobileTheremin);
 }
 
@@ -1187,22 +1933,142 @@ function updateThereminVisualsFromNormalized(normalized) {
   pitchIndicator.style.bottom = 'auto';
   pitchIndicator.style.transform = 'translate(-50%, -50%)';
 }
+
+// -------------------------------------------------------------------
+// Web MIDI Input Logic
+// -------------------------------------------------------------------
+
+function initMIDI() {
+  if (navigator.requestMIDIAccess) {
+    navigator.requestMIDIAccess()
+      .then(onMIDISuccess, onMIDIFailure);
+  } else {
+    console.warn("Web MIDI API not supported in this browser.");
+  }
+}
+
+function onMIDISuccess(midiAccess) {
+  appState.midiEnabled = true;
+  console.log("MIDI Access Granted");
+
+  for (let input of midiAccess.inputs.values()) {
+    input.onmidimessage = handleMIDIMessage;
+    console.log(`Listening to MIDI input: ${input.name}`);
+  }
+
+  midiAccess.onstatechange = (e) => {
+    if (e.port.type === 'input' && e.port.state === 'connected') {
+      e.port.onmidimessage = handleMIDIMessage;
+      console.log(`MIDI input connected: ${e.port.name}`);
+    }
+  };
+}
+
+function onMIDIFailure() {
+  console.warn("Could not access MIDI devices.");
+}
+
+function handleMIDIMessage(message) {
+  const [status, data1, data2] = message.data;
+  // CC message: 176 + channel (0-15). 176 is channel 1.
+  const isCC = (status & 0xf0) === 0xb0;
+
+  if (isCC) {
+    const cc = data1;
+    const value = data2;
+
+    if (cc === 1) {
+      // CC #1: Fader (0-127) -> Pitch
+      const normalized = value / 127;
+      // Map to frequency (logarithmic)
+      const freq = THEREMIN_MIN_FREQ * Math.pow(THEREMIN_MAX_FREQ / THEREMIN_MIN_FREQ, normalized);
+
+      if (appState.thereminSynth) {
+        appState.thereminSynth.setNote(freq);
+      }
+
+      // Update visuals
+      updateThereminVisualsFromNormalized(normalized);
+    }
+    else if (cc === 2) {
+      // CC #2: FSR Pressure (0-127) -> Volume/Trigger
+      const normalized = value / 127;
+
+      if (value > 5) {
+        // Map pressure to volume: -40dB (very quiet) to +5dB (full)
+        const volume = (normalized * 45) - 40;
+
+        if (appState.thereminSynth) {
+          appState.thereminSynth.volume.value = volume;
+
+          if (!isThereminActive) {
+            isThereminActive = true;
+            appState.thereminSynth.triggerAttack(appState.thereminSynth.frequency.value);
+            pitchIndicator.classList.add("active");
+            toggleBgEffect(true);
+          }
+        }
+      } else {
+        if (isThereminActive && appState.thereminSynth) {
+          isThereminActive = false;
+          appState.thereminSynth.triggerRelease();
+          pitchIndicator.classList.remove("active");
+          toggleBgEffect(false);
+        }
+      }
+    }
+  }
+}
+
 // Initialize Layout Default
 window.addEventListener("load", () => {
   // Detect motion sensor / touch support for Theremin button
   const hasMotion = typeof DeviceOrientationEvent !== 'undefined' || typeof DeviceMotionEvent !== 'undefined';
   const hasTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 
-  if (hasMotion && hasTouch) {
+  if (isNativePlatform || (hasMotion && hasTouch)) {
     document.body.classList.add("has-accel");
   }
 
   if (window.innerWidth < 600) {
     updateLayoutUI(true);
     const subtext = document.getElementById("start-audio-subtext");
-    if (subtext) {
+    if (subtext && !isNativePlatform) {
       subtext.innerText = "(please turn off silent mode on your phone)";
     }
   }
+
+  // Restore saved handedness preference
+  try {
+    const savedLeftHanded = localStorage.getItem("therochord_left_handed") === "1";
+    applyHandedness(savedLeftHanded);
+  } catch {}
+
+  if (isNativePlatform) {
+    // Auto-start audio immediately with no button prompt on native iOS/Android
+    initAudio();
+
+    // Silent safety net in case WKWebView suspends Web Audio until first touch
+    const ensureAudioRunning = () => {
+      if (Tone.context && Tone.context.state !== "running") {
+        Tone.start().catch(() => {});
+      }
+    };
+    window.addEventListener("pointerdown", ensureAudioRunning, { passive: true });
+    window.addEventListener("touchstart", ensureAudioRunning, { passive: true });
+
+    // Resume AudioContext after returning from background / phone calls
+    onAppResume(() => {
+      ensureAudioRunning();
+    });
+  }
+
   updateInteractionState(); // Initialize interaction state
+
+  // Register PWA service worker on web only (not inside Capacitor native shell)
+  if (!isNativePlatform && "serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch((err) => {
+      console.warn("Service worker registration failed:", err);
+    });
+  }
 });

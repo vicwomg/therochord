@@ -1,10 +1,10 @@
 :root {
   --bg-color: #121212;
   --text-color: #e0e0e0;
-  --primary-color: #bb86fc;
+  --primary-color: #4ade80;
   --secondary-color: #03dac6;
   --key-bg: #2c2c2c;
-  --key-active: #bb86fc;
+  --key-active: #4ade80;
   --key-text: #ffffff;
 }
 
@@ -17,11 +17,18 @@ body {
   background-color: var(--bg-color);
   color: var(--text-color);
   margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+    env(safe-area-inset-bottom) env(safe-area-inset-left);
+  box-sizing: border-box;
   display: flex;
   justify-content: center;
   align-items: center;
-  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
 }
 
 /* Header & Help Button */
@@ -37,15 +44,15 @@ body {
   border: 2px solid var(--text-color);
   color: var(--text-color);
   border-radius: 50%;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 0.9rem;
   font-weight: bold;
-  opacity: 0.6;
+  opacity: 0.85;
   cursor: pointer;
   box-shadow: none;
 }
@@ -57,6 +64,88 @@ body {
   box-shadow: none;
 }
 
+/* Settings Button (Upper Right) */
+#settings-btn {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 14px);
+  right: calc(env(safe-area-inset-right) + 14px);
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(37, 37, 37, 0.85);
+  border: 1px solid #3a3a3a;
+  color: var(--text-color);
+  opacity: 0.75;
+  z-index: 950;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+#settings-btn:hover {
+  opacity: 1;
+  background: rgba(55, 55, 55, 0.95);
+  transform: scale(1.06);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.settings-modal-content {
+  max-width: 360px;
+}
+
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  margin-top: 1rem;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.65rem 0.8rem;
+  background: #222;
+  border: 1px solid #333;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.setting-row:hover,
+.setting-row:active {
+  background: #2b2b2b;
+  border-color: #4a4a4a;
+}
+
+.setting-label {
+  font-size: 0.85rem;
+  color: #ddd;
+  text-align: left;
+}
+
+.modal-close-btn {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  background: transparent;
+  border: none;
+  font-size: 1.5rem;
+  color: #888;
+  cursor: pointer;
+  padding: 0;
+  width: auto;
+  height: auto;
+  box-shadow: none;
+}
+
+.modal-close-btn:hover {
+  color: #fff;
+  transform: none;
+  background: transparent;
+  box-shadow: none;
+}
+
 /* Modal Styles */
 .modal-overlay {
   position: fixed;
@@ -65,7 +154,7 @@ body {
   width: 100%;
   height: 100%;
   background: rgba(0, 0, 0, 0.85);
-  z-index: 1000;
+  z-index: 2000; /* Above theremin scale bar (1000) */
   display: flex;
   justify-content: center;
   align-items: center;
@@ -174,6 +263,7 @@ body {
   justify-content: center;
   transition: all 0.05s ease-out;
   user-select: none;
+  touch-action: none;
   text-align: center;
   padding: 5px;
 
@@ -332,11 +422,185 @@ header p {
 .controls {
   margin-bottom: 1.5rem;
   display: flex;
-  gap: 1rem;
+  flex-direction: column;
+  gap: 0.6rem;
   justify-content: center;
-  padding: 0 8px;
+  padding: 0 12px;
   align-items: center;
-  flex-wrap: wrap;
+}
+
+.controls-row {
+  display: flex;
+  gap: 0.6rem;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+.control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  height: 38px;
+  box-sizing: border-box;
+  background: #252525;
+  color: #eee;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0 0 0 0.7rem;
+  box-shadow:
+    0 -1px 0 #3a3a3a inset,
+    0 2px 0 #111,
+    0 3px 4px rgba(0, 0, 0, 0.4);
+}
+
+.control-group select {
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  height: 100%;
+  padding: 0 1.9rem 0 0.25rem;
+  min-width: 48px;
+  transform: none;
+}
+
+.control-group select:hover {
+  transform: none;
+}
+
+.control-group select:focus {
+  box-shadow: none;
+}
+
+.control-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+
+.control-label {
+  font-size: 0.72rem;
+  opacity: 0.7;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.control-value {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.control-btn.active .control-value {
+  color: var(--primary-color);
+}
+
+.mode-modal-content {
+  max-width: 360px;
+}
+
+.picker-modal-content {
+  max-width: 360px;
+}
+
+.picker-section-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  opacity: 0.65;
+  text-align: left;
+  margin: 0.9rem 0 0.45rem;
+}
+
+.key-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.55rem;
+  margin-top: 1rem;
+}
+
+.scale-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.55rem;
+}
+
+.voice-grid {
+  margin-top: 1rem;
+}
+
+.picker-btn {
+  height: 46px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #eee;
+}
+
+.key-option-btn {
+  font-size: 1rem;
+  text-transform: none;
+}
+
+.mode-options {
+  display: flex;
+  gap: 0.55rem;
+  justify-content: center;
+  margin-top: 1rem;
+}
+
+.mode-option-btn {
+  flex: 1;
+  height: 40px;
+  font-size: 0.8rem;
+}
+
+.mode-bpm-section {
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  border-top: 1px solid #333;
+  transition: opacity 0.2s;
+}
+
+.mode-bpm-section.disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.mode-bpm-label {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  opacity: 0.75;
+}
+
+.bpm-modal-editor {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  margin: 0.85rem 0 1.25rem;
+}
+
+.bpm-step-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.bpm-step-btn {
+  min-width: 52px;
+  height: 36px;
+  padding: 0 0.6rem;
+  font-size: 0.85rem;
+}
+
+.bpm-done-btn {
+  width: 100%;
+  height: 40px;
+  margin-top: 0.25rem;
 }
 
 button {
@@ -376,7 +640,10 @@ button:hover {
   background: #252525;
   color: #aaa;
   font-size: 0.8rem;
-  padding: 0.5rem 0.8rem;
+  line-height: 1;
+  height: 38px;
+  box-sizing: border-box;
+  padding: 0 0.8rem;
   border-radius: 6px;
   box-shadow:
     0 -1px 0 #3a3a3a inset,
@@ -385,6 +652,12 @@ button:hover {
   border: 1px solid transparent;
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  white-space: nowrap;
 }
 
 .control-btn:hover {
@@ -404,12 +677,15 @@ button:hover {
 }
 
 select {
-  padding: 0.5rem 2.2rem 0.5rem 0.8rem; /* Extra right padding for arrow */
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 2.1rem 0 0.8rem; /* Extra right padding for arrow */
   border-radius: 6px;
   background: #252525;
   color: #eee;
   border: 1px solid transparent;
   font-size: 0.8rem;
+  line-height: 1;
   font-family: inherit;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -419,14 +695,13 @@ select {
     0 2px 0 #111,
     0 3px 4px rgba(0, 0, 0, 0.4);
   transition: all 0.2s;
-  height: auto;
   min-width: 65px; /* Ensure enough width for labels + arrow */
   appearance: none;
   -webkit-appearance: none;
   background-image: url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e");
   background-repeat: no-repeat;
-  background-position: right 0.7rem center;
-  background-size: 1rem;
+  background-position: right 0.65rem center;
+  background-size: 0.95rem;
 }
 
 select:hover {
@@ -438,6 +713,59 @@ select:focus {
   outline: none;
   border-color: var(--key-active);
   box-shadow: 0 0 10px var(--key-active);
+}
+
+.bpm-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  height: 38px;
+  box-sizing: border-box;
+  background: #252525;
+  color: #eee;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0 0.8rem;
+  font-size: 0.8rem;
+  line-height: 1;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  box-shadow:
+    0 -1px 0 #3a3a3a inset,
+    0 2px 0 #111,
+    0 3px 4px rgba(0, 0, 0, 0.4);
+  transition: opacity 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+
+.bpm-control.dimmed {
+  opacity: 0.4;
+}
+
+#bpm-input {
+  width: 5.2rem;
+  height: 58px;
+  background: #141414;
+  color: #fff;
+  border: 1px solid #3a3a3a;
+  border-radius: 8px;
+  padding: 0.25rem;
+  font-size: 1.8rem;
+  font-weight: 700;
+  font-family: inherit;
+  text-align: center;
+  -moz-appearance: textfield;
+}
+
+#bpm-input::-webkit-outer-spin-button,
+#bpm-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+#bpm-input:focus {
+  outline: none;
+  border-color: var(--key-active);
+  box-shadow: 0 0 8px var(--key-active);
 }
 
 .display {
@@ -477,6 +805,7 @@ select:focus {
   justify-content: center;
   position: relative;
   cursor: pointer;
+  touch-action: none;
   transition: all 0.05s ease-out;
   border: 1px solid transparent;
   box-shadow:
@@ -558,6 +887,7 @@ select:focus {
   justify-content: center;
   position: relative;
   cursor: pointer;
+  touch-action: none;
   transition: all 0.05s ease-out;
   border: 1px solid transparent; /* Reserve space for active border */
   box-shadow:
@@ -663,6 +993,18 @@ select:focus {
   width: 40px;
   z-index: 1000;
   pointer-events: none; /* Let mouse pass through for global events only */
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+#theremin-container.active {
+  opacity: 1;
+}
+
+/* Left-handed swap: bar on left, trigger button on right */
+body.left-handed #theremin-container {
+  right: auto;
+  left: 30px;
 }
 
 #theremin-bar {
@@ -687,10 +1029,21 @@ select:focus {
     width: 25px;
   }
 
+  body.left-handed #theremin-container {
+    right: auto;
+    left: 0;
+  }
+
   #theremin-bar {
     margin-right: 0;
     border-radius: 5px 0 0 5px;
     width: 6px;
+  }
+
+  body.left-handed #theremin-bar {
+    margin-right: auto;
+    margin-left: 0;
+    border-radius: 0 5px 5px 0;
   }
 
   #start-audio {
@@ -704,15 +1057,49 @@ select:focus {
     font-weight: bold !important;
   }
 
-  .control-btn {
-    font-size: 0.65rem;
-    padding: 0.4rem 0.6rem;
+  .controls-row {
+    gap: 0.45rem;
   }
 
-  select {
+  .control-group {
+    height: 34px;
+    padding: 0 0 0 0.55rem;
+    gap: 0.3rem;
+  }
+
+  .control-group select {
+    font-size: 0.7rem;
+    height: 100%;
+    padding: 0 1.65rem 0 0.2rem;
+    min-width: 44px;
+    background-position: right 0.4rem center;
+    background-size: 0.8rem;
+  }
+
+  .control-btn {
+    font-size: 0.7rem;
+    height: 34px;
+    padding: 0 0.65rem;
+    gap: 0.3rem;
+  }
+
+  .control-icon {
+    width: 13px;
+    height: 13px;
+  }
+
+  .control-label {
     font-size: 0.65rem;
-    padding: 0.4rem 1.8rem 0.4rem 0.5rem; /* Preserve arrow space */
-    min-width: 55px;
+  }
+
+  .control-value {
+    font-size: 0.72rem;
+  }
+
+  .bpm-control {
+    height: 34px;
+    padding: 0 0.65rem;
+    gap: 0.3rem;
   }
 
   /* Anchored Round Amber Button on Mobile/Tablet */
@@ -737,6 +1124,7 @@ select:focus {
       transform 0.1s,
       background-color 0.1s;
     pointer-events: auto;
+    touch-action: none;
 
     /* Override any default button styling */
     appearance: none !important;
@@ -745,6 +1133,11 @@ select:focus {
     margin: 0 !important;
     box-sizing: border-box !important;
     outline: none !important;
+  }
+
+  body.left-handed #mobile-theremin-btn {
+    left: auto;
+    right: 18px;
   }
 
   #mobile-theremin-btn:active {
